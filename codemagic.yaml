@@ -1,0 +1,38 @@
+workflows:
+  blink-ios-unsigned:
+    name: Blink Shell iOS unsigned build
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: '27.2'
+    scripts:
+      - name: Prepare Blink dependencies and build settings
+        script: |
+          set -euo pipefail
+          git submodule update --init --recursive
+          ./get_frameworks.sh
+          ./get_resources.sh
+          cp -n template_setup.xcconfig developer_setup.xcconfig
+      - name: Build Blink for iPhone without signing
+        script: |
+          set -euo pipefail
+          mkdir -p "$CM_BUILD_DIR/build"
+          xcodebuild build \
+            -project Blink.xcodeproj \
+            -scheme Blink \
+            -configuration Debug \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$CM_BUILD_DIR/build/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY='' \
+            | tee "$CM_BUILD_DIR/build/xcodebuild.log"
+      - name: Package unsigned build artifact
+        script: |
+          set -euo pipefail
+          ditto -c -k --keepParent \
+            "$CM_BUILD_DIR/build/DerivedData/Build/Products/Debug-iphoneos/Blink.app" \
+            "$CM_BUILD_DIR/build/Blink-unsigned.zip"
+    artifacts:
+      - build/Blink-unsigned.zip
+      - build/xcodebuild.log
