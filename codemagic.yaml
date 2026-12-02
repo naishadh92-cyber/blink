@@ -1,6 +1,6 @@
 workflows:
   blink-ios-unsigned:
-    name: Blink Shell iOS unsigned build
+    name: Blink Shell iOS sideload build
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
@@ -13,6 +13,38 @@ workflows:
           ./get_frameworks.sh
           ./get_resources.sh
           cp -n template_setup.xcconfig developer_setup.xcconfig
+      - name: Allow Blink to start without shared containers
+        script: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          source_path = Path("BlinkConfig/BlinkPaths.m")
+          source = source_path.read_text()
+
+          shared_path = "    __groupContainerPath = path;"
+          private_fallback = """    // Use private app storage if the signing profile lacks this App Group.
+              __groupContainerPath = path ?: [NSHomeDirectory() stringByAppendingPathComponent:@"Library"];"""
+          if source.count(shared_path) != 1:
+              raise SystemExit("Blink's App Group lookup has changed. Review the private storage fallback.")
+          source = source.replace(shared_path, private_fallback)
+
+          cloud_path = "    [self _ensureFolderAtPath:path];\n    __iCloudsDriveDocumentsPath = path;"
+          cloud_guard = """    if (!path) {
+                return nil;
+              }
+              [self _ensureFolderAtPath:path];
+              __iCloudsDriveDocumentsPath = path;"""
+          if source.count(cloud_path) != 1:
+              raise SystemExit("Blink's iCloud lookup has changed. Review the missing-container guard.")
+          source = source.replace(cloud_path, cloud_guard)
+
+          symlink_method = "+ (void)_linkAtPath:(NSString *)path destinationPath:(NSString *)destinationPath {"
+          if source.count(symlink_method) != 1:
+              raise SystemExit("Blink's symlink method has changed. Review the missing-container guard.")
+          source = source.replace(symlink_method, symlink_method + "\n  if (!destinationPath) {\n    return;\n  }\n")
+          source_path.write_text(source)
+          PY
       - name: Build Blink for iPhone without signing
         script: |
           set -euo pipefail
@@ -27,12 +59,18 @@ workflows:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY='' \
             | tee "$CM_BUILD_DIR/build/xcodebuild.log"
-      - name: Package unsigned build artifact
+      - name: Package unsigned IPA for signing
         script: |
           set -euo pipefail
-          ditto -c -k --keepParent \
+          staging_dir=$(mktemp -d)
+          trap 'rm -rf "$staging_dir"' EXIT
+          mkdir "$staging_dir/Payload"
+          ditto \
             "$CM_BUILD_DIR/build/DerivedData/Build/Products/Debug-iphoneos/Blink.app" \
-            "$CM_BUILD_DIR/build/Blink-unsigned.zip"
+            "$staging_dir/Payload/Blink.app"
+          ditto -c -k --keepParent \
+            "$staging_dir/Payload" \
+            "$CM_BUILD_DIR/build/Blink-unsigned.ipa"
     artifacts:
-      - build/Blink-unsigned.zip
+      - build/Blink-unsigned.ipa
       - build/xcodebuild.log
