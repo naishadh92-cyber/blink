@@ -11,6 +11,7 @@ workflows:
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
           source_path = Path("BlinkConfig/BlinkPaths.m")
           source = source_path.read_text()
@@ -36,6 +37,20 @@ workflows:
           if source.count(symlink_method) != 1:
               raise SystemExit("Blink's symlink method has changed. Review the missing-container guard.")
           source = source.replace(symlink_method, symlink_method + "\n  if (!destinationPath) {\n    return;\n  }\n")
+
+          migration_path = Path("Blink/Migrator/1810Migration.swift")
+          migration = migration_path.read_text()
+          cleanup_call = "    self.deleteFileProviderStorage()\n"
+          cleanup_method = r"^\n  private func deleteFileProviderStorage\(\) \{\n.*?^  \}\n"
+          methods = list(re.finditer(cleanup_method, migration, re.MULTILINE | re.DOTALL))
+          if (migration.count(cleanup_call) != 1 or len(methods) != 1
+                  or "NSFileProviderManager.default.documentStorageURL" not in methods[0].group()):
+              raise SystemExit("Blink's legacy File Provider cleanup has changed. Review the sideload migration.")
+
+          # Legacy shared storage can raise an Objective-C exception under personal signing.
+          # The migration still updates saved File Provider domains.
+          migration = migration.replace(methods[0].group(), "", 1)
+          migration_path.write_text(migration.replace(cleanup_call, ""))
           source_path.write_text(source)
           PY
       - name: Prepare Blink source and build settings
