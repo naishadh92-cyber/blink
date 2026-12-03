@@ -6,13 +6,6 @@ workflows:
     environment:
       xcode: '27.2'
     scripts:
-      - name: Prepare Blink dependencies and build settings
-        script: |
-          set -euo pipefail
-          git submodule update --init --recursive
-          ./get_frameworks.sh
-          ./get_resources.sh
-          cp -n template_setup.xcconfig developer_setup.xcconfig
       - name: Allow Blink to start without shared containers
         script: |
           set -euo pipefail
@@ -45,6 +38,36 @@ workflows:
           source = source.replace(symlink_method, symlink_method + "\n  if (!destinationPath) {\n    return;\n  }\n")
           source_path.write_text(source)
           PY
+      - name: Prepare Blink source and build settings
+        script: |
+          set -euo pipefail
+          git submodule update --init --recursive
+          if [[ ! -f developer_setup.xcconfig ]]; then
+            cp template_setup.xcconfig developer_setup.xcconfig
+          fi
+      - name: Resolve Swift frameworks
+        script: |
+          set -euo pipefail
+          mkdir -p "$CM_BUILD_DIR/build"
+          swift --version
+          log_file="$CM_BUILD_DIR/build/swift-frameworks.log"
+
+          resolve_frameworks() {
+            # Resolve in xcfs, where Blink's Xcode project expects the extracted frameworks.
+            swift package --package-path xcfs "$@" resolve 2>&1 \
+              | tr '\r' '\n' \
+              | awk '!/^\[?[0-9]+\/[0-9]+\] Downloading .*\([0-9.]+ [[:alpha:]]+ \/ [0-9.]+ [[:alpha:]]+\)[[:space:]]*$/ && NF { print; fflush() }' \
+              | tee -a "$log_file"
+          }
+
+          if ! resolve_frameworks; then
+            printf '\nSwiftPM resolution failed. Retrying once with verbose diagnostics.\n' | tee -a "$log_file"
+            resolve_frameworks --verbose
+          fi
+      - name: Fetch Blink resources
+        script: |
+          set -euo pipefail
+          ./get_resources.sh
       - name: Build Blink for iPhone without signing
         script: |
           set -euo pipefail
@@ -57,7 +80,7 @@ workflows:
             -derivedDataPath "$CM_BUILD_DIR/build/DerivedData" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY='' \
+            CODE_SIGN_IDENTITY='' 2>&1 \
             | tee "$CM_BUILD_DIR/build/xcodebuild.log"
       - name: Package unsigned IPA for signing
         script: |
@@ -73,4 +96,5 @@ workflows:
             "$CM_BUILD_DIR/build/Blink-unsigned.ipa"
     artifacts:
       - build/Blink-unsigned.ipa
+      - build/swift-frameworks.log
       - build/xcodebuild.log
